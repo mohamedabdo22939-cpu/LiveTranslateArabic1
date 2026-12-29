@@ -1,28 +1,46 @@
-name: Build LiveTranslate Official APK
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
 
 permissions:
   contents: write
 
-on:
-  push:
-    branches: [main, master]
-    tags: ['v*']
-  pull_request:
-    branches: [main, master]
-  workflow_dispatch:
-
-concurrency:
-  group: livetranslate-apk-build
-  cancel-in-progress: true
-
 jobs:
   build:
-    name: Build Signed LiveTranslate.apk
+    name: Build signed release APK
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Validate project structure
+        run: |
+          set -e
+          missing=0
+          for f in \
+            android/settings.gradle.kts \
+            android/build.gradle.kts \
+            android/app/build.gradle.kts \
+            android/app/src/main/AndroidManifest.xml \
+            android/app/src/main/java/com/livetranslate/app/MainActivity.kt \
+            android/app/src/main/java/com/livetranslate/app/OverlayService.kt \
+            android/app/src/main/java/com/livetranslate/app/BluetoothEngine.kt \
+            android/app/src/main/java/com/livetranslate/app/Translator.kt \
+            android/app/src/main/res/layout/activity_main.xml \
+            android/app/src/main/res/layout/overlay_bubble.xml \
+            android/app/src/main/res/layout/overlay_subtitle.xml \
+            android/app/src/main/res/values/strings.xml \
+            android/app/src/main/res/values/colors.xml \
+            android/app/src/main/res/values/themes.xml \
+            android/app/src/main/res/values/arrays.xml \
+            android/app/src/main/res/drawable/bg_screen.xml ; do
+            if [ ! -f "$f" ]; then echo "❌ MISSING: $f"; missing=1; else echo "✅ $f"; fi
+          done
+          exit $missing
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -33,50 +51,90 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Accept licenses and install Android 34 SDK
+      - name: Install required SDK packages
         run: |
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+          set -e
+          SDK="$ANDROID_HOME"
+          echo "SDK root: $SDK"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" \
+            "platform-tools" \
+            "platforms;android-34" \
+            "build-tools;34.0.0" \
+            "cmdline-tools;latest"
+          echo "=== SDK ready ==="
+          ls "$SDK/platforms"
+          ls "$SDK/build-tools"
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - name: Restore stable signing keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: livetranslate-keystore-v2
 
-      - name: Build release APK (signed)
+      - name: Prepare signing keystore
         run: |
-          chmod +x ./gradlew
-          ./gradlew assembleRelease --stacktrace
-          cp app/build/outputs/apk/release/app-release.apk LiveTranslate.apk
-          ls -lh LiveTranslate.apk
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair -v \
+              -keystore "$HOME/.android/debug.keystore" \
+              -storepass android -keypass android \
+              -alias androiddebugkey \
+              -dname "CN=LiveTranslate, O=LiveTranslate, C=EG" \
+              -keyalg RSA -keysize 2048 -validity 10000
+          fi
+          echo "Keystore ready"
+          ls -la "$HOME/.android/debug.keystore"
 
-      - name: Upload APK Artifact
+      - name: Build release APK
+        uses: gradle/gradle-build-action@v3
+        with:
+          gradle-version: '8.7'
+          build-root-directory: android
+          arguments: assembleRelease --no-daemon --stacktrace
+
+      - name: Collect APK
+        run: |
+          set -e
+          mkdir -p dist
+          find android/app/build/outputs/apk -name "*.apk" -type f -exec cp {} dist/ \;
+          cd dist
+          for f in *.apk; do mv "$f" "LiveTranslate-v2.0.0.apk"; done
+          echo "=== APK ready ==="
+          ls -lh
+
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LiveTranslate-Official-APK
-          path: LiveTranslate.apk
+          name: LiveTranslate-APK
+          path: dist/*.apk
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 90
 
-      - name: Publish / Update Latest Release (LiveTranslate.apk)
-        if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/v')
+      - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: latest
-          name: "LiveTranslate Official — أحدث نسخة جاهزة للتثبيت"
+          tag_name: v2.0.0
+          name: "ترجمة لايف v2.0.0"
           body: |
-            ## تحميل التطبيق الرسمي على الهاتف
-            اضغط على ملف **LiveTranslate.apk** بالأسفل لتحميله وتثبيته مباشرة على هاتف أندرويد.
+            ## 🎙️ ترجمة لايف — الإصدار 2.0.0
 
-            ### الخطوات:
-            1. نزّل ملف `LiveTranslate.apk` وافتحه.
-            2. اسمح بـ **تثبيت تطبيقات غير معروفة** للمتصفح عند الطلب.
-            3. اضغط **تثبيت** (Install).
-            4. من داخل التطبيق اسمح بالميكروفون + الظهور فوق التطبيقات الأخرى ليظهر الزر العائم فوق تيك توك ويوتيوب.
-          prerelease: false
-          make_latest: "true"
-          files: LiveTranslate.apk
+            حمّل ملف `LiveTranslate-v2.0.0.apk` وثبّته على هاتفك.
 
-      - name: Publish Tagged Version Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: LiveTranslate.apk
+            ### 📥 التثبيت
+            1. اضغط على الملف في الأسفل (Assets)
+            2. افتحه بعد التحميل
+            3. اسمح بـ«التثبيت من مصادر غير معروفة»
+            4. اضغط «تثبيت»
+
+            ### 🎧 سماعة البلوتوث (الأهم)
+            1. اربط السماعة من إعدادات الهاتف
+            2. افتح التطبيق — المفتاح مفعّل تلقائياً
+            3. اعط إذن **الميكروفون** + إذن **البلوتوث**
+            4. اضغط «تفعيل الزر العائم» واعط الإذن
+            5. اضغط «بدء الاستماع المباشر»
+            6. افتح لايف تيك توك أو يوتيوب — الترجمة تظهر أسفل الشاشة
+          files: dist/*.apk
+          make_latest: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
