@@ -1,0 +1,82 @@
+name: Build LiveTranslate Official APK
+
+permissions:
+  contents: write
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+concurrency:
+  group: livetranslate-apk-build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build Signed LiveTranslate.apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept licenses and install Android 34 SDK
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build release APK (signed)
+        run: |
+          chmod +x ./gradlew
+          ./gradlew assembleRelease --stacktrace
+          cp app/build/outputs/apk/release/app-release.apk LiveTranslate.apk
+          ls -lh LiveTranslate.apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LiveTranslate-Official-APK
+          path: LiveTranslate.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish / Update Latest Release (LiveTranslate.apk)
+        if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: "LiveTranslate Official — أحدث نسخة جاهزة للتثبيت"
+          body: |
+            ## تحميل التطبيق الرسمي على الهاتف
+            اضغط على ملف **LiveTranslate.apk** بالأسفل لتحميله وتثبيته مباشرة على هاتف أندرويد.
+
+            ### الخطوات:
+            1. نزّل ملف `LiveTranslate.apk` وافتحه.
+            2. اسمح بـ **تثبيت تطبيقات غير معروفة** للمتصفح عند الطلب.
+            3. اضغط **تثبيت** (Install).
+            4. من داخل التطبيق اسمح بالميكروفون + الظهور فوق التطبيقات الأخرى ليظهر الزر العائم فوق تيك توك ويوتيوب.
+          prerelease: false
+          make_latest: "true"
+          files: LiveTranslate.apk
+
+      - name: Publish Tagged Version Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: LiveTranslate.apk
